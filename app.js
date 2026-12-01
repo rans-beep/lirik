@@ -1,231 +1,187 @@
-import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2';
 
 const $ = id => document.getElementById(id);
-const fileInput = $("mediaFile"), audio = $("audio"), video = $("videoSource");
-const canvas = $("preview"), ctx = canvas.getContext("2d");
-let mediaURL = null, words = [], raf = null, transcriber = null, busy = false;
+const audio=$('audio'), fileInput=$('mediaFile'), transcribeBtn=$('transcribeBtn');
+const statusEl=$('status'), lyrics=$('lyrics'), wordList=$('wordList');
+const canvas=$('preview'), ctx=canvas.getContext('2d');
+let audioUrl=null, asr=null, abortController=null, words=[], raf=0, recorder=null, recordingStream=null;
 
-env.allowLocalModels = false;
-env.useBrowserCache = true;
+env.allowLocalModels=false;
+env.useBrowserCache=true;
 
-const media = () => audio.src ? audio : video;
-const duration = () => media().duration || 0;
-function setStatus(s) { $("status").textContent = s; }
-function setProgress(p, msg) {
-  $("progressWrap").hidden = false;
-  $("progressBar").style.width = `${Math.max(0, Math.min(100, p))}%`;
-  $("progressText").textContent = msg;
-}
-function hideProgress() { $("progressWrap").hidden = true; }
+function status(t){statusEl.textContent=t}
+function progress(p,t){$('progressWrap').hidden=false;$('progressBar').style.width=Math.max(0,Math.min(100,p))+'%';$('progressText').textContent=t}
+function hideProgress(){$('progressWrap').hidden=true}
 
-function activeWord(t) {
-  const exact = words.find(w => t >= w.start && t <= w.end);
-  if (exact) return exact;
-  return words.reduce((prev, w) => w.start <= t ? w : prev, null);
-}
-function draw(t = 0) {
-  const W = canvas.width, H = canvas.height, bg = $("bg").value;
-  const g = ctx.createLinearGradient(0, 0, W, H);
-  if (bg === "purple") { g.addColorStop(0, "#210d39"); g.addColorStop(.55, "#54236c"); g.addColorStop(1, "#090812"); }
-  else if (bg === "black") { g.addColorStop(0, "#000"); g.addColorStop(1, "#111"); }
-  else { g.addColorStop(0, "#10142b"); g.addColorStop(.5, "#24133a"); g.addColorStop(1, "#070710"); }
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  for (let i = 0; i < 7; i++) {
-    ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(i * .45 + t * .035);
-    ctx.strokeStyle = i % 2 ? "#ffffff0b" : "#c8ff0010"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.ellipse(0, 0, 180 + i * 42, 420 + i * 35, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
-  }
-  const current = activeWord(t), text = current?.text || "YOUR LYRICS";
-  const idx = words.indexOf(current), color = $("color").value, anim = $("anim").value;
-  const progress = current ? Math.max(0, Math.min(1, (t - current.start) / Math.max(.05, current.end - current.start))) : 0;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.font = `bold 74px "${$("font").value}"`; ctx.shadowColor = color; ctx.shadowBlur = anim === "glow" ? 45 : 24;
-  let scale = anim === "pop" && current ? .82 + .18 * Math.min(1, progress * 5) : 1;
-  let shown = text;
-  if (anim === "type") shown = text.slice(0, Math.max(1, Math.ceil(text.length * progress)));
-  ctx.save(); ctx.translate(W / 2, H * .51); ctx.scale(scale, scale);
-  if (anim === "slide") ctx.translate(0, 100 * (1 - progress));
-  ctx.lineWidth = 5; ctx.strokeStyle = "#080711"; ctx.strokeText(shown.toUpperCase(), 0, 0, 650);
-  ctx.fillStyle = color; ctx.fillText(shown.toUpperCase(), 0, 0, 650); ctx.restore(); ctx.shadowBlur = 0;
-  ctx.fillStyle = "#ffffff88"; ctx.font = "20px Arial"; ctx.fillText("LYRIC MOTION STUDIO", W / 2, H * .87);
-  ctx.fillStyle = "#ffffff55"; ctx.font = "16px Arial";
-  ctx.fillText(current ? `${current.start.toFixed(2)}s · WORD ${idx + 1}/${words.length}` : "UPLOAD YOUR SOUND", W / 2, H * .91);
-}
-function loop() { draw(media().currentTime || 0); raf = requestAnimationFrame(loop); }
-function startLoop() { if (raf === null) loop(); }
-function stopLoop() { if (raf !== null) cancelAnimationFrame(raf); raf = null; draw(media().currentTime || 0); }
-
-fileInput.addEventListener("change", () => {
-  const f = fileInput.files?.[0]; if (!f) return;
-  if (mediaURL) URL.revokeObjectURL(mediaURL);
-  mediaURL = URL.createObjectURL(f); $("fileName").textContent = f.name;
-  const isVideo = f.type.startsWith("video/");
-  audio.style.display = isVideo ? "none" : "block"; video.style.display = isVideo ? "block" : "none";
-  if (isVideo) { video.src = mediaURL; audio.removeAttribute("src"); }
-  else { audio.src = mediaURL; video.removeAttribute("src"); }
-  $("transcribeBtn").disabled = false; setStatus("File siap diproses"); draw(0);
+fileInput.addEventListener('change',()=>{
+  const file=fileInput.files?.[0]; if(!file)return;
+  if(audioUrl)URL.revokeObjectURL(audioUrl);
+  audioUrl=URL.createObjectURL(file);audio.src=audioUrl;
+  $('fileName').textContent=file.name;transcribeBtn.disabled=false;
+  status('Audio siap · '+formatTime(0)+' / '+formatTime(0));
+  audio.onloadedmetadata=()=>status('Audio siap · durasi '+formatTime(audio.duration));
+  draw(performance.now());
 });
 
-async function getTranscriber() {
-  if (transcriber) return transcriber;
-  setProgress(2, "Memuat model AI Whisper… unduhan pertama bisa besar.");
-  transcriber = await pipeline("automatic-speech-recognition", "onnx-community/whisper-tiny", {
-    dtype: "q8",
-    device: "wasm",
-    progress_callback: p => {
-      if (p.status === "progress" && p.total) {
-        const pct = 5 + (p.progress / 100) * 85;
-        setProgress(pct, `Mengunduh model AI: ${Math.round(p.progress)}%`);
-      } else if (p.status === "done") setProgress(92, "Model siap, memproses audio…");
-    }
-  });
-  return transcriber;
-}
-async function decodeAudio(file) {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const ac = new AC();
-  try {
-    const data = await file.arrayBuffer();
-    const decoded = await ac.decodeAudioData(data);
-    const targetRate = 16000, src = decoded.getChannelData(0);
-    const ratio = decoded.sampleRate / targetRate, length = Math.floor(src.length / ratio);
-    const out = new Float32Array(length);
-    for (let i = 0; i < length; i++) {
-      const pos = i * ratio, left = Math.floor(pos), frac = pos - left;
-      out[i] = src[left] * (1 - frac) + (src[Math.min(left + 1, src.length - 1)] || 0) * frac;
-    }
-    return { audio: out, sample_rate: targetRate };
-  } finally { await ac.close(); }
-}
-function chunkToWords(chunks, totalDuration) {
-  const result = [];
-  for (const chunk of chunks || []) {
-    const text = (chunk.text || "").trim();
-    if (!text) continue;
-    const start = Number(chunk.timestamp?.[0] ?? 0);
-    const end = Number(chunk.timestamp?.[1] ?? start + 2);
-    const tokens = text.split(/\s+/).filter(Boolean);
-    tokens.forEach((token, i) => {
-      result.push({
-        text: token,
-        start: start + (end - start) * i / tokens.length,
-        end: start + (end - start) * (i + 1) / tokens.length
-      });
-    });
+function formatTime(s){if(!Number.isFinite(s))return '00:00.0';return `${String(Math.floor(s/60)).padStart(2,'0')}:${(s%60).toFixed(1).padStart(4,'0')}`}
+function tokenize(text){return text.match(/[^\s]+/g)||[]}
+function makeWordsFromChunks(chunks){
+  const result=[];
+  for(const chunk of chunks||[]){
+    const text=(chunk.text||'').trim();if(!text)continue;
+    const tokens=tokenize(text);if(!tokens.length)continue;
+    let start=chunk.timestamp?.[0]??0,end=chunk.timestamp?.[1]??(start+tokens.length*.35);
+    if(end==null||!Number.isFinite(end))end=start+tokens.length*.35;
+    const duration=Math.max(.12,end-start),weights=tokens.map(w=>Math.max(1,w.length*.72)),sum=weights.reduce((a,b)=>a+b,0);
+    let cursor=start;
+    tokens.forEach((word,i)=>{const d=duration*weights[i]/sum;result.push({text:word,start:cursor,end:cursor+d});cursor+=d});
   }
-  if (!result.length) return [];
-  return result.map(w => ({ ...w, start: Math.max(0, w.start), end: Math.min(totalDuration || w.end, Math.max(w.start + .08, w.end)) }));
+  return result;
 }
-$("transcribeBtn").addEventListener("click", async () => {
-  const file = fileInput.files?.[0]; if (!file || busy) return;
-  if (file.type.startsWith("video/")) {
-    alert("Untuk AI transkripsi, upload file audio MP3/WAV/M4A. Video tetap bisa dipakai untuk preview dan export.");
-    return;
-  }
-  busy = true; $("transcribeBtn").disabled = true; setStatus("AI sedang bekerja…");
-  try {
-    const pipe = await getTranscriber();
-    setProgress(92, "Membaca audio dan mengenali ucapan…");
-    const input = await decodeAudio(file);
-    const output = await pipe(input.audio, {
-      sampling_rate: input.sample_rate,
-      chunk_length_s: 25,
-      stride_length_s: 5,
-      return_timestamps: true
-    });
-    words = chunkToWords(output.chunks, duration());
-    if (!words.length && output.text) {
-      const tokens = output.text.trim().split(/\s+/).filter(Boolean), d = duration() || tokens.length * .5;
-      words = tokens.map((text, i) => ({ text, start: i * d / tokens.length, end: (i + 1) * d / tokens.length }));
-    }
-    $("lyrics").value = words.map(w => w.text).join(" ");
-    renderWords(); hideProgress();
-    setStatus(`${words.length} kata terdeteksi · periksa hasil AI`);
-  } catch (err) {
-    console.error(err); hideProgress(); setStatus("AI gagal dijalankan");
-    alert("AI tidak berhasil berjalan di browser ini. Coba Chrome terbaru, audio lebih pendek, atau gunakan timing manual.\n\nDetail: " + (err.message || err));
-  } finally { busy = false; $("transcribeBtn").disabled = !fileInput.files?.length; }
-});
-
-function renderWords() {
-  const box = $("wordList"); box.replaceChildren();
-  if (!words.length) { box.innerHTML = '<div class="empty">Belum ada timestamp.</div>'; return; }
-  words.forEach((w, i) => {
-    const row = document.createElement("div"); row.className = "word-row";
-    const text = document.createElement("input"); text.setAttribute("aria-label", "kata"); text.value = w.text;
-    const start = document.createElement("input"); start.type = "number"; start.step = ".01"; start.setAttribute("aria-label", "mulai"); start.value = w.start.toFixed(2);
-    const end = document.createElement("input"); end.type = "number"; end.step = ".01"; end.setAttribute("aria-label", "akhir"); end.value = w.end.toFixed(2);
-    text.addEventListener("change", () => { w.text = text.value; draw(media().currentTime || 0); });
-    start.addEventListener("change", () => { w.start = Math.max(0, Number(start.value)); draw(media().currentTime || 0); });
-    end.addEventListener("change", () => { w.end = Math.max(w.start + .05, Number(end.value)); draw(media().currentTime || 0); });
-    row.append(text, start, end); box.append(row);
+function renderWords(){
+  $('wordCount').textContent=words.length+' kata';
+  if(!words.length){wordList.innerHTML='<div class="empty">Belum ada timestamp.</div>';return}
+  wordList.replaceChildren();
+  words.forEach((w,i)=>{
+    const row=document.createElement('div');row.className='word-row';
+    const label=document.createElement('b');label.textContent=w.text;
+    const s=document.createElement('input');s.type='number';s.step='.05';s.min='0';s.value=w.start.toFixed(2);s.setAttribute('aria-label','Waktu mulai '+w.text);
+    const e=document.createElement('input');e.type='number';e.step='.05';e.min='0';e.value=w.end.toFixed(2);e.setAttribute('aria-label','Waktu selesai '+w.text);
+    s.addEventListener('change',()=>{w.start=Math.max(0,Number(s.value)||0);if(w.end<w.start)w.end=w.start+.08;renderWords()});
+    e.addEventListener('change',()=>{w.end=Math.max(w.start+.04,Number(e.value)||w.start+.08);renderWords()});
+    const del=document.createElement('button');del.textContent='×';del.title='Hapus kata';del.onclick=()=>{words.splice(i,1);renderWords()};
+    row.append(label,s,e,del);wordList.append(row);
   });
 }
-$("applyText").addEventListener("click", () => {
-  const tokens = $("lyrics").value.trim().split(/\s+/).filter(Boolean);
-  if (!tokens.length) { alert("Tempel lirik dulu."); return; }
-  const d = duration() || tokens.length * .45;
-  words = tokens.map((text, i) => ({ text, start: i * d / tokens.length, end: (i + 1) * d / tokens.length }));
-  renderWords(); setStatus("Timing awal dibuat merata. Sesuaikan waktu tiap kata.");
-});
-$("clearLyrics").addEventListener("click", () => { words = []; $("lyrics").value = ""; renderWords(); draw(0); });
-$("playBtn").addEventListener("click", async () => {
-  const el = media(); if (!el.src) { alert("Upload media dulu."); return; }
-  try { if (el.paused) { await el.play(); startLoop(); } else el.pause(); }
-  catch (e) { alert("Tidak bisa memutar media: " + e.message); }
-});
-[audio, video].forEach(el => {
-  el.addEventListener("play", startLoop);
-  el.addEventListener("pause", stopLoop);
-  el.addEventListener("ended", stopLoop);
-  el.addEventListener("timeupdate", () => draw(el.currentTime || 0));
-});
-["font", "anim", "color", "bg"].forEach(id => $(id).addEventListener("change", () => draw(media().currentTime || 0)));
 
-async function exportVideo() {
-  const el = media();
-  if (!el.src) throw new Error("Upload media dulu.");
-  if (!words.length) throw new Error("Tambahkan lirik dan timing dulu.");
-  if (!window.MediaRecorder || !canvas.captureStream) throw new Error("Browser ini belum mendukung perekaman canvas.");
-  el.pause(); el.currentTime = 0;
-  const stream = canvas.captureStream(30);
-  let audioContext, source, destination;
-  try {
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    source = audioContext.createMediaElementSource(el);
-    destination = audioContext.createMediaStreamDestination();
-    source.connect(destination); source.connect(audioContext.destination);
-    destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
-    const types = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
-    const mimeType = types.find(t => MediaRecorder.isTypeSupported(t)) || "";
-    const recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 5000000 } : undefined);
-    const chunks = [];
-    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-    const stopped = new Promise((resolve, reject) => {
-      recorder.onerror = e => reject(e.error || new Error("Perekaman gagal."));
-      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || "video/webm" }));
-    });
-    await audioContext.resume();
-    recorder.start(1000);
-    await el.play(); startLoop();
-    await new Promise(resolve => { el.addEventListener("ended", resolve, { once: true }); });
-    recorder.stop(); stopLoop();
-    const blob = await stopped;
-    const url = URL.createObjectURL(blob), a = document.createElement("a");
-    a.href = url; a.download = "lyric-motion-video.webm"; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } finally {
-    stream.getTracks().forEach(t => t.stop());
-    try { source?.disconnect(); } catch {}
-    if (audioContext) await audioContext.close();
-  }
+transcribeBtn.addEventListener('click',async()=>{
+  if(!audio.src)return;
+  transcribeBtn.disabled=true;$('stopAiBtn').disabled=false;
+  abortController=new AbortController();
+  try{
+    status('Menyiapkan model Whisper…');
+    if(!asr){
+      asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-tiny',{dtype:'q8',progress_callback:p=>{
+        if(p.status==='progress'&&p.total)progress(p.progress||0,`Mengunduh model: ${Math.round(p.progress||0)}%`);
+        else if(p.status==='ready')progress(100,'Model siap');
+        else if(p.status==='downloading')progress(0,'Mengunduh model AI…');
+      }});
+    }
+    progress(0,'Membaca audio dan menjalankan AI…');status('AI sedang mendengarkan audio…');
+    const blob=await fetch(audio.src).then(r=>r.blob());
+    const buffer=await blob.arrayBuffer();
+    const decoded=await decodeAudio(buffer);
+    // Resample mono 16 kHz for Whisper.
+    const mono=toMono(decoded,16000);
+    const output=await asr(mono,{return_timestamps:true,chunk_length_s:20,stride_length_s:4,language:'indonesian',task:'transcribe'});
+    const text=(output.text||'').trim();
+    lyrics.value=text;
+    words=makeWordsFromChunks(output.chunks||[]);
+    if(!words.length)words=spreadText(text,audio.duration||1);
+    renderWords();hideProgress();
+    status(words.length?`Selesai · ${words.length} kata terdeteksi`:'Teks terdeteksi, timing perlu dibuat manual');
+  }catch(err){
+    console.error(err);hideProgress();
+    status('Gagal memproses: '+(err?.message||'coba lagi atau gunakan browser terbaru'));
+  }finally{transcribeBtn.disabled=false;$('stopAiBtn').disabled=true;abortController=null}
+});
+$('stopAiBtn').addEventListener('click',()=>{status('Permintaan berhenti. Jika proses model sedang berjalan, tunggu sampai selesai.');});
+
+async function decodeAudio(arrayBuffer){
+  const AC=window.AudioContext||window.webkitAudioContext;const ac=new AC();
+  try{return await ac.decodeAudioData(arrayBuffer.slice(0))}finally{await ac.close()}
 }
-$("exportBtn").addEventListener("click", async () => {
-  const btn = $("exportBtn"); btn.disabled = true; btn.textContent = "Merekam…";
-  setStatus("Sedang merekam video. Jangan tutup tab atau kunci layar.");
-  try { await exportVideo(); setStatus("Video WebM berhasil dibuat."); }
-  catch (e) { console.error(e); setStatus("Export gagal"); alert(e.message || e); }
-  finally { btn.disabled = false; btn.textContent = "⬇ Export video"; }
+function toMono(buffer,targetRate){
+  const channels=[];for(let c=0;c<buffer.numberOfChannels;c++)channels.push(buffer.getChannelData(c));
+  const len=buffer.length,mono=new Float32Array(len);
+  for(let i=0;i<len;i++){let v=0;for(const ch of channels)v+=ch[i];mono[i]=v/channels.length}
+  if(buffer.sampleRate===targetRate)return mono;
+  const outLen=Math.floor(len*targetRate/buffer.sampleRate),out=new Float32Array(outLen),ratio=buffer.sampleRate/targetRate;
+  for(let i=0;i<outLen;i++){const pos=i*ratio,idx=Math.floor(pos),frac=pos-idx;out[i]=(mono[idx]||0)*(1-frac)+(mono[Math.min(idx+1,len-1)]||0)*frac}
+  return out;
+}
+function spreadText(text,duration){
+  const t=tokenize(text),step=(duration||t.length*.4)/Math.max(1,t.length);
+  return t.map((word,i)=>({text:word,start:i*step,end:(i+1)*step}));
+}
+$('applyText').addEventListener('click',()=>{
+  const text=lyrics.value.trim();if(!text)return;
+  // Evenly distribute typed words over the audio duration as a starter timing.
+  words=spreadText(text,audio.duration||Math.max(1,tokenize(text).length*.4));
+  renderWords();status('Timing awal dibuat merata. Sesuaikan timestamp agar tepat.');
 });
+$('clearLyrics').addEventListener('click',()=>{lyrics.value='';words=[];renderWords();status('Lirik dihapus')});
+lyrics.addEventListener('input',()=>{});
 
-draw(0);
+function currentWord(time){return words.findIndex(w=>time>=w.start&&time<=w.end)}
+function draw(now=0){
+  const W=canvas.width,H=canvas.height,t=audio.currentTime||0;
+  const bg=$('bg').value;
+  let grad=ctx.createLinearGradient(0,0,W,H);
+  if(bg==='purple'){grad.addColorStop(0,'#241044');grad.addColorStop(.55,'#100d24');grad.addColorStop(1,'#05040c')}
+  else if(bg==='black'){grad.addColorStop(0,'#080808');grad.addColorStop(1,'#000')}
+  else{grad.addColorStop(0,'#1d1533');grad.addColorStop(.55,'#090812');grad.addColorStop(1,'#030208')}
+  ctx.fillStyle=grad;ctx.fillRect(0,0,W,H);
+  // Soft ambient light.
+  const glow=ctx.createRadialGradient(W*.5,H*.43,20,W*.5,H*.43,500);glow.addColorStop(0,'#9b6cff20');glow.addColorStop(1,'#9b6cff00');ctx.fillStyle=glow;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#ffffff55';ctx.font='500 18px Arial';ctx.textAlign='center';ctx.fillText('LYRIC MOTION STUDIO',W/2,100);
+  ctx.fillStyle='#c8ff0088';ctx.fillRect(W*.42,H*.72,W*.16,3);
+  const idx=currentWord(t),active=idx>=0?words[idx]:null;
+  const prev=idx>0?words[idx-1]:null,next=idx>=0?words[idx+1]:null;
+  const color=$('color').value,font=$('font').value,anim=$('anim').value;
+  ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`bold 58px "${font}", sans-serif`;
+  if(prev){ctx.globalAlpha=.32;ctx.fillStyle='#fff';fitText(prev.text,W*.84,ctx,prev.text,58);ctx.fillText(prev.text,W/2,H*.43)}
+  if(active){
+    let p=Math.max(0,Math.min(1,(t-active.start)/Math.max(.05,active.end-active.start)));
+    let scale=1;
+    if(anim==='pop')scale=1+Math.sin(Math.min(1,p)*Math.PI)*.12;
+    ctx.save();ctx.translate(W/2,H*.5);ctx.scale(scale,scale);
+    ctx.globalAlpha=1;ctx.fillStyle=color;
+    if(anim==='glow'){ctx.shadowColor=color;ctx.shadowBlur=38}
+    if(anim==='slide')ctx.translate(0,(1-p)*45);
+    let shown=active.text;
+    if(anim==='type')shown=active.text.slice(0,Math.max(1,Math.ceil(active.text.length*p)));
+    fitText(shown,W*.84,ctx,shown,58);ctx.fillText(shown,0,0);ctx.restore();
+  }else{
+    ctx.globalAlpha=.85;ctx.fillStyle='#ffffff';ctx.font='bold 36px Arial';ctx.fillText(words.length?'♪':'UPLOAD A TRACK',W/2,H*.5);
+    ctx.globalAlpha=.5;ctx.font='22px Arial';ctx.fillText(words.length?'Play audio to preview lyrics':'AI LYRIC MOTION',W/2,H*.55);
+  }
+  if(next){ctx.globalAlpha=.32;ctx.fillStyle='#fff';ctx.font=`bold 38px "${font}", sans-serif`;fitText(next.text,W*.84,ctx,next.text,38);ctx.fillText(next.text,W/2,H*.58)}
+  ctx.globalAlpha=1;ctx.fillStyle='#ffffff55';ctx.font='18px Arial';ctx.fillText('WORD SYNC  •  '+formatTime(t),W/2,H*.91);
+  if(audio&&!audio.paused&& !recordingStream)raf=requestAnimationFrame(draw);
+}
+function fitText(text,maxWidth,context,str,size){let f=size;while(context.measureText(str).width>maxWidth&&f>20){f-=2;context.font=`bold ${f}px "${$('font').value}", sans-serif`}}
+audio.addEventListener('play',()=>{cancelAnimationFrame(raf);draw()});
+audio.addEventListener('pause',()=>{cancelAnimationFrame(raf);draw()});
+audio.addEventListener('timeupdate',()=>{if(audio.paused)draw()});
+['font','anim','color','bg'].forEach(id=>$(id).addEventListener('change',()=>draw()));
+
+$('playBtn').addEventListener('click',async()=>{
+  if(!audio.src){status('Upload audio dulu');return}
+  if(audio.paused){try{await audio.play();$('playBtn').textContent='Ⅱ Pause preview'}catch(e){status('Browser tidak dapat memutar audio')}}else{audio.pause();$('playBtn').textContent='▶ Preview sync'}
+});
+audio.addEventListener('pause',()=>$('playBtn').textContent='▶ Preview sync');
+audio.addEventListener('play',()=>$('playBtn').textContent='Ⅱ Pause preview');
+
+$('exportBtn').addEventListener('click',async()=>{
+  if(!audio.src){status('Upload audio dulu');return}
+  if(!words.length){status('Buat atau transkripsikan timing lirik dulu');return}
+  const capture=canvas.captureStream(30);
+  try{
+    const audioStream=audio.captureStream?audio.captureStream():null;
+    const tracks=[...capture.getVideoTracks(),...(audioStream?.getAudioTracks()||[])];
+    if(tracks.length<2){status('Browser tidak mendukung audio capture. Coba Chrome Android terbaru.');return}
+    recordingStream=new MediaStream(tracks);
+    const mime=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m))||'';
+    recorder=new MediaRecorder(recordingStream,mime?{mimeType:mime}:undefined);
+    const chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+    recorder.onstop=()=>{
+      const blob=new Blob(chunks,{type:recorder.mimeType||'video/webm'}),url=URL.createObjectURL(blob);
+      const a=document.createElement('a');a.href=url;a.download='lyric-motion-video.webm';a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);recordingStream=null;status('Video selesai diekspor');
+    };
+    recorder.start(250);audio.currentTime=0;await audio.play();status('Merekam video… jangan pindah aplikasi');
+    audio.onended=()=>{if(recorder?.state==='recording')recorder.stop();capture.getTracks().forEach(t=>t.stop());};
+  }catch(err){console.error(err);recordingStream=null;status('Export gagal: '+err.message)}
+});
+draw();
