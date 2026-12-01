@@ -1,0 +1,8 @@
+{
+  "name": "Lyric Motion Studio",
+  "short_name": "Lyric Motion",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#090812",
+  "theme_color": "#090812"
+}
