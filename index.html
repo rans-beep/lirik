@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#090812">
+  <title>Lyric Motion Studio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span class="logo">✦</span><div><b>LYRIC MOTION</b><small>LOCAL AI TYPOGRAPHY STUDIO</small></div></div>
+    <span class="pill">GITHUB PAGES · FREE</span>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="eyebrow">MAKE YOUR MUSIC MOVE</div>
+      <h1>Turn sound<br>into <em>visuals.</em></h1>
+      <p>Transkripsikan audio dengan model AI yang berjalan di browser, atur timing lirik, lalu rekam video vertikal langsung dari HP.</p>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">01</span><b>UPLOAD MEDIA</b></div><span class="muted">MP3 · WAV · M4A · MP4</span></div>
+      <label class="upload" for="mediaFile"><span class="upload-icon">＋</span><b>Pilih audio / video</b><small id="fileName">MP3, WAV, M4A, MP4, WEBM</small></label>
+      <input id="mediaFile" type="file" accept="audio/*,video/*" hidden>
+      <div class="actions">
+        <button id="transcribeBtn" class="primary" disabled>✦ Transkrip dengan AI lokal</button>
+        <span id="status" class="status">Menunggu file</span>
+      </div>
+      <div class="progress-wrap" id="progressWrap" hidden><div class="progress"><span id="progressBar"></span></div><small id="progressText">Menyiapkan AI…</small></div>
+      <audio id="audio" controls></audio><video id="videoSource" controls playsinline></video>
+      <p class="hint">Pertama kali memakai AI, browser akan mengunduh model Whisper kecil (sekitar ratusan MB). Setelah tersimpan di cache, pemakaian berikutnya biasanya lebih cepat. Tidak ada API key.</p>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">02</span><b>LYRICS & TIMING</b></div><span class="muted">EDITABLE</span></div>
+      <p class="hint">AI mengenali ucapan, bukan khusus vokal lagu. Hasil lirik lagu bisa keliru; periksa dan edit timing-nya.</p>
+      <textarea id="lyrics" placeholder="Lirik hasil AI akan muncul di sini. Kamu juga bisa tempel lirik sendiri..."></textarea>
+      <div class="timing-tools"><button id="applyText" class="secondary">Buat timing otomatis</button><button id="clearLyrics" class="secondary">Clear</button></div>
+      <div class="word-list" id="wordList"><div class="empty">Belum ada timestamp.</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><span class="step">03</span><b>VISUAL DESIGN</b></div><span class="muted">9:16 VERTICAL</span></div>
+      <div class="preview-wrap"><canvas id="preview" width="720" height="1280"></canvas><div class="preview-tag">LIVE PREVIEW</div></div>
+      <div class="control-grid">
+        <label>Typography<select id="font"><option value="Impact">Bold viral</option><option value="Arial Black">Heavy clean</option><option value="Georgia">Editorial serif</option></select></label>
+        <label>Animation<select id="anim"><option value="pop">Pop bounce</option><option value="glow">Neon glow</option><option value="slide">Slide up</option><option value="type">Type reveal</option></select></label>
+        <label>Text color<select id="color"><option value="#ffffff">White</option><option value="#c8ff00">Lime</option><option value="#ff4fd8">Pink</option><option value="#8ee7ff">Ice blue</option></select></label>
+        <label>Background<select id="bg"><option value="dark">Midnight gradient</option><option value="purple">Purple dream</option><option value="black">Pure black</option></select></label>
+      </div>
+      <div class="actions"><button id="playBtn" class="secondary">▶ Preview sync</button><button id="exportBtn" class="primary">⬇ Export video</button></div>
+      <p class="hint">Video direkam langsung di browser sebagai WebM. Jangan pindah aplikasi atau mengunci layar saat proses export. MP4 belum dijamin didukung oleh browser Android.</p>
+    </section>
+  </main>
+  <footer>LYRIC MOTION STUDIO <span>MADE FOR MOBILE CREATORS</span></footer>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
