@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: lyric-motion-studio
+    runtime: docker
+    plan: starter
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
